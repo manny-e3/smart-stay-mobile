@@ -1,17 +1,15 @@
 import { Platform } from 'react-native';
 import { PastStayItem } from '../types';
 
-// Default to the computer's LAN IP so physical Android/iOS phones can reach it over Wi-Fi
-const DEFAULT_LAN_IP = '192.168.1.127';
-// Port 5000 is safe from browser ERR_UNSAFE_PORT and undici bad port restrictions
-const DEFAULT_PORT = '5000';
+// Live deployed API endpoint
+export const DEFAULT_API_BASE = 'https://dev.rekovryltd.com';
+
+// Local fallbacks if needed for offline LAN debugging
+export const DEFAULT_LAN_IP = '192.168.1.127';
+export const DEFAULT_PORT = '5000';
 
 export const getDefaultApiBase = (): string => {
-  if (Platform.OS === 'web') {
-    return `http://localhost:${DEFAULT_PORT}`;
-  }
-  // For physical devices on local Wi-Fi
-  return `http://${DEFAULT_LAN_IP}:${DEFAULT_PORT}`;
+  return DEFAULT_API_BASE;
 };
 
 export interface GuestSessionResponse {

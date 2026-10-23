@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   View,
   Text,
@@ -46,30 +46,11 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = () => {
     enableBiometrics,
   } = useGuestStay();
 
-  const [showBioPromptModal, setShowBioPromptModal] = useState(false);
-  const [pendingBioCredentials, setPendingBioCredentials] = useState<{ email: string; password?: string } | null>(null);
-  const [isBioAuthenticating, setIsBioAuthenticating] = useState(false);
-
-  useEffect(() => {
-    if (savedBiometricEmail && !loginEmail) {
-      setLoginEmail(savedBiometricEmail);
-    }
-  }, [savedBiometricEmail]);
-
-  const handleBiometricLogin = async () => {
-    setIsBioAuthenticating(true);
-    try {
-      await loginWithBiometrics();
-    } finally {
-      setIsBioAuthenticating(false);
-    }
-  };
-
   // Primary mode: Strictly 'login' or 'register'
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
 
   // Sign In state
-  const [loginEmail, setLoginEmail] = useState('');
+  const [loginEmail, setLoginEmail] = useState(savedBiometricEmail || '');
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
 
@@ -81,6 +62,29 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = () => {
   const [regPassword, setRegPassword] = useState('');
   const [regConfirmPassword, setRegConfirmPassword] = useState('');
   const [showRegPassword, setShowRegPassword] = useState(false);
+
+  // Biometric state
+  const [showBioPromptModal, setShowBioPromptModal] = useState(false);
+  const [pendingBioCredentials, setPendingBioCredentials] = useState<{ email: string; password?: string } | null>(null);
+  const [isBioAuthenticating, setIsBioAuthenticating] = useState(false);
+
+  // Adjust login email during render when savedBiometricEmail changes
+  const [prevBioEmail, setPrevBioEmail] = useState(savedBiometricEmail);
+  if (savedBiometricEmail !== prevBioEmail) {
+    setPrevBioEmail(savedBiometricEmail);
+    if (savedBiometricEmail && !loginEmail) {
+      setLoginEmail(savedBiometricEmail);
+    }
+  }
+
+  const handleBiometricLogin = async () => {
+    setIsBioAuthenticating(true);
+    try {
+      await loginWithBiometrics();
+    } finally {
+      setIsBioAuthenticating(false);
+    }
+  };
 
   // Server Connection & URL configuration state
   const [isServerModalOpen, setIsServerModalOpen] = useState(false);
@@ -678,7 +682,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = () => {
                 <Ionicons name="globe-outline" size={18} color="#94A3B8" style={styles.inputIcon} />
                 <TextInput
                   style={styles.textInput}
-                  placeholder="http://192.168.1.127:5000"
+                  placeholder="https://dev.rekovryltd.com"
                   placeholderTextColor="#94A3B8"
                   value={serverUrlInput}
                   onChangeText={setServerUrlInput}
@@ -691,16 +695,16 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = () => {
               <Text style={[typography.labelCaps, styles.fieldLabel, { marginTop: 14, marginBottom: 6 }]}>QUICK PRESETS</Text>
               <View style={styles.presetRow}>
                 <TouchableOpacity
-                  style={styles.presetChip}
-                  onPress={() => setServerUrlInput('http://192.168.1.127:5000')}
+                  style={[styles.presetChip, { backgroundColor: '#F0FDF4', borderColor: '#BBF7D0' }]}
+                  onPress={() => setServerUrlInput('https://dev.rekovryltd.com')}
                 >
-                  <Text style={styles.presetChipText}>192.168.1.127:5000</Text>
+                  <Text style={[styles.presetChipText, { color: '#166534', fontWeight: '600' }]}>dev.rekovryltd.com</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.presetChip}
-                  onPress={() => setServerUrlInput('http://192.168.1.127:6000')}
+                  onPress={() => setServerUrlInput('http://192.168.1.127:5000')}
                 >
-                  <Text style={styles.presetChipText}>192.168.1.127:6000</Text>
+                  <Text style={styles.presetChipText}>LAN:5000</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.presetChip}
