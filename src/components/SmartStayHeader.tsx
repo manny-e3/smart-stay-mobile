@@ -1,62 +1,49 @@
-import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import React from 'react';
+import { View, Text, StyleSheet, TouchableOpacity, Image } from 'react-native';
 import { useGuestStay } from '../context/GuestStayContext';
-import { colors } from '../theme/colors';
-import { typography } from '../theme/typography';
+import { fontFamilies } from '../theme/typography';
+import { ui } from '../theme/ui';
+import { BrandLogo } from './BrandLogo';
+import { DEFAULT_API_BASE } from '../services/guestApi';
 
 interface SmartStayHeaderProps {
   onOpenProfile?: () => void;
 }
 
-export const SmartStayHeader: React.FC<SmartStayHeaderProps> = ({
-  onOpenProfile,
-}) => {
-  const { reservation, hasActiveRoom } = useGuestStay();
+export const SmartStayHeader: React.FC<SmartStayHeaderProps> = ({ onOpenProfile }) => {
+  const { reservation, hotelInfo } = useGuestStay();
+  const logoUri = hotelInfo?.logoUrl
+    ? (hotelInfo.logoUrl.startsWith('http') ? hotelInfo.logoUrl : `${DEFAULT_API_BASE}${hotelInfo.logoUrl}`)
+    : null;
+  const primaryColor = hotelInfo?.primaryColor || ui.navy;
 
-  const getInitials = (name?: string) => {
-    if (!name || !name.trim()) return 'GS';
-    const parts = name.trim().split(/\s+/);
-    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
-  };
-
-  const initials = getInitials(reservation.guestName);
+  const initials = (() => {
+    const name = reservation.guestName?.trim();
+    if (!name) return 'G';
+    const parts = name.split(/\s+/);
+    return (parts[0][0] + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase();
+  })();
 
   return (
     <View style={styles.container}>
-      {/* Left Brand with Home Icon */}
-      <View style={styles.brandGroup}>
-        <View style={styles.logoIconBox}>
-          <Ionicons name="home-outline" size={17} color={colors.primaryNavy} />
-        </View>
-        <Text style={[typography.headlineSm, styles.brandText]}>SmartStay</Text>
+      <View style={styles.brand}>
+        {logoUri ? (
+          <Image source={{ uri: logoUri }} style={styles.customLogo} resizeMode="contain" />
+        ) : (
+          <BrandLogo height={30} />
+        )}
       </View>
 
-      {/* Right Actions: Suite Pill + Avatar */}
-      <View style={styles.rightGroup}>
-        <TouchableOpacity
-          style={[styles.suitePill, !hasActiveRoom && styles.pendingSuitePill]}
-          onPress={onOpenProfile}
-          activeOpacity={0.8}
-        >
-          {!hasActiveRoom && (
-            <Ionicons name="time-outline" size={13} color="#B45309" style={{ marginRight: 4 }} />
-          )}
-          <Text style={[typography.labelMd, styles.suitePillText, !hasActiveRoom && styles.pendingSuitePillText]}>
-            {hasActiveRoom ? (reservation.suiteNumber || 'Room Access') : 'Awaiting Check-In'}
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.avatarButton}
-          onPress={onOpenProfile}
-          activeOpacity={0.8}
-        >
-          <View style={styles.initialsCircle}>
-            <Text style={styles.initialsText}>{initials}</Text>
-          </View>
-        </TouchableOpacity>
-      </View>
+      <TouchableOpacity
+        style={[styles.avatar, { backgroundColor: primaryColor }]}
+        onPress={onOpenProfile}
+        activeOpacity={0.8}
+        accessibilityRole="button"
+        accessibilityLabel="Open profile"
+        hitSlop={6}
+      >
+        <Text style={styles.initials}>{initials}</Text>
+      </TouchableOpacity>
     </View>
   );
 };
@@ -66,78 +53,30 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-    backgroundColor: colors.canvas,
+    paddingHorizontal: ui.gutter,
+    paddingVertical: 10,
+    backgroundColor: ui.canvas,
   },
-  brandGroup: {
+  brand: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
   },
-  logoIconBox: {
-    width: 28,
-    height: 28,
-    borderRadius: 7,
-    borderWidth: 1.5,
-    borderColor: colors.primaryNavy,
+  customLogo: {
+    height: 30,
+    width: 140,
+  },
+  avatar: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: ui.navy,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  brandText: {
-    color: colors.primaryNavy,
-    fontSize: 19,
-    fontWeight: '700',
-    letterSpacing: -0.3,
-  },
-  rightGroup: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  suitePill: {
-    backgroundColor: '#0B1F3A',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 9999,
-  },
-  suitePillText: {
-    color: '#FFFFFF',
-    fontWeight: '700',
-    fontSize: 12,
-  },
-  pendingSuitePill: {
-    backgroundColor: '#FEF3C7',
-    borderWidth: 1,
-    borderColor: '#FDE68A',
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 10,
-  },
-  pendingSuitePillText: {
-    color: '#92400E',
-    fontWeight: '700',
-    fontSize: 11,
-  },
-  avatarButton: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    overflow: 'hidden',
-  },
-  initialsCircle: {
-    width: '100%',
-    height: '100%',
-    borderRadius: 17,
-    backgroundColor: '#0B1F3A',
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1.5,
-    borderColor: '#FED255',
-  },
-  initialsText: {
-    color: '#FED255',
-    fontWeight: '800',
-    fontSize: 12,
+  initials: {
+    fontFamily: fontFamilies.bold,
+    fontSize: 14,
+    color: ui.gold,
   },
 });

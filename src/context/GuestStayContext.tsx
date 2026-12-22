@@ -16,8 +16,9 @@ import {
   LightState,
   PastStayItem,
 } from '../types';
-import { guestApi, GuestRequestItem } from '../services/guestApi';
+import { guestApi, imagePart, GuestRequestItem, GuestAccount, IdDocumentType, RegisterGuestInput } from '../services/guestApi';
 import { biometricsService } from '../services/biometricsService';
+import { sessionStore } from '../services/sessionStore';
 
 interface ToastData {
   id: string;
@@ -46,14 +47,20 @@ interface GuestStayContextType {
   // Backend Integration State
   backendOnline: boolean;
   isAuthenticated: boolean;
+  isRestoringSession: boolean;
   sessionToken: string | null;
   apiBaseUrl: string;
   hasActiveRoom: boolean;
 
   cleaningRequested: boolean;
   roomDevices: any[];
+  // False when the device is missing or its room controller isn't reporting; its controls should be disabled
+  isDeviceOnline: (type: 'thermostat' | 'light' | 'tv' | 'fridge' | 'curtain') => boolean;
   hotelInfo: {
     hotelName: string;
+    logoUrl?: string | null;
+    primaryColor?: string;
+    accentColor?: string;
     receptionPhone: string | null;
     faqs: { question: string; answer: string }[];
     privacyNotice: string | null;
@@ -72,6 +79,7 @@ interface GuestStayContextType {
   adjustTargetTemp: (delta: number) => void;
   setClimateMode: (mode: ClimateState['mode']) => void;
   setFanSpeed: (speed: ClimateState['fanSpeed']) => void;
+  toggleAcPower: () => void;
   toggleEcoMode: () => void;
   setLightingScene: (scene: LightingPreset) => void;
   toggleLightPower: () => void;
@@ -85,6 +93,12 @@ interface GuestStayContextType {
   adjustFridgeTemp: (delta: number) => void;
   setFridgeMode: (mode: FridgeState['mode']) => void;
   requestHousekeeping: (serviceTitle: string, note?: string) => Promise<void>;
+  requestService: (
+    category: 'housekeeping' | 'amenities' | 'maintenance' | 'food' | 'laundry' | 'other',
+    title: string,
+    note?: string,
+    successMessage?: string
+  ) => Promise<boolean>;
   requestValet: () => void;
   cancelValet: () => void;
   addToCart: (item: MenuItem) => void;
@@ -97,11 +111,15 @@ interface GuestStayContextType {
   simulateNfcTap: () => void;
 
   // 11 Endpoints API Actions
+  loginWithSession: (token: string) => Promise<boolean>;
   loginWithCode: (roomNumber: string, code: string) => Promise<boolean>;
   loginWithReference: (reference: string, lastName: string) => Promise<boolean>;
   loginWithQr: (qrData: string) => Promise<boolean>;
   stayHistory: PastStayItem[];
-  registerGuest: (data: { firstName: string; lastName: string; email: string; phone?: string; password: string }) => Promise<{ success: boolean; code?: string; message?: string }>;
+  registerGuest: (data: RegisterGuestInput) => Promise<{ success: boolean; code?: string; message?: string }>;
+  // Signed-in guest's account; idOnFile must be true before booking
+  account: GuestAccount | null;
+  uploadIdDocument: (input: { idType: IdDocumentType; idImageUri: string; state?: string; nationality?: string }) => Promise<boolean>;
   loginWithPassword: (email: string, password: string) => Promise<boolean>;
   loginWithEmail: (email: string, lastName?: string) => Promise<boolean>;
   forgotPassword: (email: string) => Promise<{ success: boolean; message?: string }>;
@@ -123,6 +141,9 @@ interface GuestStayContextType {
   enableBiometrics: (email?: string, password?: string) => Promise<{ success: boolean; error?: string }>;
   disableBiometrics: () => Promise<void>;
   loginWithBiometrics: () => Promise<boolean>;
+  // Offer to turn on biometrics right after a password sign-in (shown by App)
+  biometricOffer: { email: string; password: string } | null;
+  dismissBiometricOffer: () => void;
 }
 
 const emptyReservation: ReservationInfo = {
@@ -142,6 +163,7 @@ const emptyReservation: ReservationInfo = {
 };
 
 const defaultClimate: ClimateState = {
+  power: true,
   currentTemp: 70,
   targetTemp: 70,
   mode: 'cool',
@@ -207,14 +229,25 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
   // Backend Integration States
   const [backendOnline, setBackendOnline] = useState<boolean>(false);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [isRestoringSession, setIsRestoringSession] = useState<boolean>(true);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(guestApi.getBaseUrl());
   const [hasActiveRoom, setHasActiveRoom] = useState<boolean>(false);
+
+  // Keep guestApi's in-memory token synced with React state (survives Metro Fast Refresh of guestApi.ts)
+  useEffect(() => {
+    if (sessionToken && guestApi.getToken() !== sessionToken) {
+      guestApi.setToken(sessionToken);
+    }
+  }, [sessionToken]);
 
   const [cleaningRequested, setCleaningRequested] = useState<boolean>(false);
   const [roomDevices, setRoomDevices] = useState<any[]>([]);
   const [hotelInfo, setHotelInfo] = useState<{
     hotelName: string;
+    logoUrl?: string | null;
+    primaryColor?: string;
+    accentColor?: string;
     receptionPhone: string | null;
     faqs: { question: string; answer: string }[];
     privacyNotice: string | null;
@@ -231,6 +264,9 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
   const [biometricTypeLabel, setBiometricTypeLabel] = useState<string>('Fingerprint');
   const [savedBiometricEmail, setSavedBiometricEmail] = useState<string | null>(null);
   const [currentUserEmail, setCurrentUserEmail] = useState<string | null>(null);
+  const [account, setAccount] = useState<GuestAccount | null>(null);
+  const [biometricOffer, setBiometricOffer] = useState<{ email: string; password: string } | null>(null);
+  const dismissBiometricOffer = () => setBiometricOffer(null);
 
   const triggerHaptic = (style: Haptics.ImpactFeedbackStyle = Haptics.ImpactFeedbackStyle.Medium) => {
     try {
@@ -305,6 +341,84 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
     };
   }, [apiBaseUrl]);
 
+  const syncDevicesSnapshot = (devices: any[], eco?: any) => {
+    setRoomDevices(devices);
+    const isParlor = (d: any) => Boolean(d?.name?.toLowerCase().includes('parlor'));
+    const thermo = devices.find((dev: any) => dev.type === 'thermostat' && !isParlor(dev)) || devices.find((dev: any) => dev.type === 'thermostat');
+    if (thermo?.state) {
+      const setpointC = thermo.state.setpoint;
+      const setpointF = setpointC !== undefined ? Math.round((setpointC * 9) / 5 + 32) : undefined;
+      const ambientF = thermo.state.temperature !== undefined ? Math.round((thermo.state.temperature * 9) / 5 + 32) : undefined;
+      const acPower = thermo.state.power ?? thermo.state.on;
+      setClimate((prev) => ({
+        ...prev,
+        ...(acPower !== undefined ? { power: Boolean(acPower) } : {}),
+        ...(setpointF !== undefined ? { targetTemp: setpointF } : {}),
+        ...(ambientF !== undefined ? { currentTemp: ambientF } : {}),
+        ...(thermo.state.humidity !== undefined ? { humidity: Math.round(thermo.state.humidity) } : {}),
+        mode: thermo.state.mode || prev.mode,
+        fanSpeed: (thermo.state.fan === 'medium' ? 'med' : thermo.state.fan) || prev.fanSpeed,
+        ecoMode: Boolean(eco?.active ?? thermo.eco),
+      }));
+    }
+    const lightDev =
+      devices.find((dev: any) => dev.type === 'light' && dev.name === 'Suite Light') ||
+      devices.find((dev: any) => dev.type === 'light' && !isParlor(dev)) ||
+      devices.find((dev: any) => dev.type === 'light');
+    if (lightDev?.state?.on !== undefined) {
+      setLight((prev) => ({ ...prev, power: Boolean(lightDev.state.on) }));
+    }
+    const tvDev = devices.find((dev: any) => dev.type === 'tv' && !isParlor(dev)) || devices.find((dev: any) => dev.type === 'tv');
+    if (tvDev && (tvDev.state?.power !== undefined || tvDev.state?.on !== undefined)) {
+      setTv((prev) => ({ ...prev, power: Boolean(tvDev.state.power ?? tvDev.state.on) }));
+    }
+    const fridgeDev =
+      devices.find((dev: any) => !isParlor(dev) && (dev.type === 'other' || dev.name?.toLowerCase().includes('fridge') || dev.name?.toLowerCase().includes('minibar'))) ||
+      devices.find((dev: any) => dev.type === 'other' || dev.name?.toLowerCase().includes('fridge') || dev.name?.toLowerCase().includes('minibar'));
+    if (fridgeDev && (fridgeDev.state?.power !== undefined || fridgeDev.state?.on !== undefined)) {
+      setFridge((prev) => ({ ...prev, power: Boolean(fridgeDev.state.power ?? fridgeDev.state.on) }));
+    }
+  };
+
+  // Keep device & request status fresh every 15s so admin changes sync live to the mobile app
+  useEffect(() => {
+    if (!sessionToken || !hasActiveRoom) return;
+    let alive = true;
+    const refresh = () => {
+      guestApi.getRoomDevices().then((res) => {
+        if (alive && res.success && res.data?.devices) {
+          syncDevicesSnapshot(res.data.devices, res.data.eco);
+        }
+      }).catch(() => {});
+      guestApi.getRequests().then((reqRes) => {
+        if (alive && reqRes.success && Array.isArray(reqRes.data)) {
+          const mapped = reqRes.data.map((r: GuestRequestItem) => ({
+            id: String(r.id),
+            type: (r.category === 'food' ? 'dining' : 'housekeeping') as any,
+            title: r.category ? r.category.toUpperCase() : 'Guest Request',
+            detail: r.description || 'Dispatched to hotel staff',
+            status: (
+              r.status === 'completed' || r.status === 'resolved'
+                ? 'completed'
+                : r.status === 'in_progress' || r.status === 'assigned'
+                  ? 'in_progress'
+                  : 'pending'
+            ) as any,
+            timeRequested: r.createdAt
+              ? new Date(r.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+              : 'Just now',
+          }));
+          setRequests(mapped);
+        }
+      }).catch(() => {});
+    };
+    const interval = setInterval(refresh, 15000);
+    return () => {
+      alive = false;
+      clearInterval(interval);
+    };
+  }, [sessionToken, hasActiveRoom]);
+
   // Initial backend health check on mount
   useEffect(() => {
     const checkServer = async () => {
@@ -325,7 +439,10 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
     try {
       // 3. GET /guest/me
       const meRes = await guestApi.getMe();
-      await fetchStayHistory().catch(() => {});
+      await fetchStayHistory().catch(() => { });
+      // Account profile (state, nationality, whether an ID is on file)
+      const accountRes = await guestApi.getAccount().catch(() => null);
+      if (accountRes?.success && accountRes.data) setAccount(accountRes.data);
       if (meRes.success && meRes.data) {
         const d = meRes.data;
         const arrivalStr = d.stay?.arrival
@@ -376,6 +493,18 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
           Boolean(d.stay?.checkedInAt)
         );
         setHasActiveRoom(isRoomAllocated);
+        if (d.hotel) {
+          setHotelInfo((prev) => ({
+            hotelName: d.hotel.name || prev?.hotelName || 'SmartStay',
+            logoUrl: d.hotel.logoUrl ?? prev?.logoUrl ?? null,
+            primaryColor: d.hotel.primaryColor || prev?.primaryColor,
+            accentColor: d.hotel.accentColor || prev?.accentColor,
+            receptionPhone: d.hotel.receptionPhone ?? prev?.receptionPhone ?? null,
+            faqs: prev?.faqs || [],
+            privacyNotice: prev?.privacyNotice ?? null,
+            quickLinks: prev?.quickLinks || [],
+          }));
+        }
       }
 
       // 4. GET /guest/key
@@ -389,31 +518,7 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
       // GET /guest/devices (Smart room devices)
       const devRes = await guestApi.getRoomDevices();
       if (devRes.success && devRes.data?.devices) {
-        setRoomDevices(devRes.data.devices);
-
-        // Sync live thermostat state
-        const thermo = devRes.data.devices.find((dev: any) => dev.type === 'thermostat');
-        if (thermo?.state?.setpoint) {
-          const setpointC = thermo.state.setpoint;
-          const setpointF = Math.round((setpointC * 9) / 5 + 32);
-          setClimate((prev) => ({
-            ...prev,
-            targetTemp: setpointF,
-            currentTemp: setpointF,
-            mode: thermo.state.mode || prev.mode,
-            fanSpeed: thermo.state.fan || prev.fanSpeed,
-            ecoMode: Boolean(devRes.data?.eco?.active ?? thermo.eco),
-          }));
-        }
-
-        // Sync live light power
-        const lightDev = devRes.data.devices.find((dev: any) => dev.type === 'light');
-        if (lightDev?.state?.on !== undefined) {
-          setLight((prev) => ({
-            ...prev,
-            power: Boolean(lightDev.state.on),
-          }));
-        }
+        syncDevicesSnapshot(devRes.data.devices, devRes.data.eco);
       }
 
       // GET /guest/preferences (Sync saved target comfort)
@@ -438,7 +543,13 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
           type: (r.category === 'food' ? 'dining' : 'housekeeping') as any,
           title: r.category ? r.category.toUpperCase() : 'Guest Request',
           detail: r.description || 'Dispatched to hotel staff',
-          status: (r.status === 'done' || r.status === 'completed' ? 'completed' : r.status === 'in_progress' ? 'in_progress' : 'pending') as any,
+          status: (r.status === 'done' || r.status === 'completed'
+            ? 'completed'
+            : r.status === 'cancelled'
+              ? 'cancelled'
+              : r.status === 'in_progress'
+                ? 'in_progress'
+                : 'pending') as ServiceRequest['status'],
           timeRequested: r.createdAt ? new Date(r.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Recently',
         }));
         setRequests(mapped);
@@ -446,6 +557,17 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
     } catch {
       // Keep state resilient
     }
+  };
+
+  const loginWithSession = async (token: string): Promise<boolean> => {
+    triggerHaptic(Haptics.ImpactFeedbackStyle.Medium);
+    guestApi.setToken(token);
+    setSessionToken(token);
+    await loadBackendData();
+    setIsAuthenticated(true);
+    triggerNotificationHaptic(Haptics.NotificationFeedbackType.Success);
+    showToast('Room Access Granted', 'Your digital key is active!', 'success');
+    return true;
   };
 
   // 1. POST /guest/login (Login with code or room)
@@ -456,9 +578,9 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
 
     const res = await guestApi.createSession({ bookingCode: accessCode });
     if (res.success && res.data?.token) {
-      setIsAuthenticated(true);
       setSessionToken(res.data.token);
       await loadBackendData();
+      setIsAuthenticated(true);
       triggerNotificationHaptic(Haptics.NotificationFeedbackType.Success);
       showToast('Welcome to SmartStay', 'Verified stay session', 'success');
       return true;
@@ -476,9 +598,9 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
 
     const res = await guestApi.createSession({ reference: reference.trim(), lastName: lastName.trim() });
     if (res.success && res.data?.token) {
-      setIsAuthenticated(true);
       setSessionToken(res.data.token);
       await loadBackendData();
+      setIsAuthenticated(true);
       triggerNotificationHaptic(Haptics.NotificationFeedbackType.Success);
       showToast('Welcome to SmartStay', `Verified booking for ${lastName}`, 'success');
       return true;
@@ -502,23 +624,80 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
     return [];
   };
 
-  const registerGuest = async (data: {
-    firstName: string;
-    lastName: string;
-    email: string;
-    phone?: string;
-    password: string;
-  }): Promise<{ success: boolean; code?: string; message?: string }> => {
+  // Restore a saved session on launch so guests don't have to sign in again
+  useEffect(() => {
+    let isMounted = true;
+    const restore = async () => {
+      try {
+        const saved = await sessionStore.load();
+        if (!saved) return;
+        guestApi.setToken(saved);
+        const meRes = await guestApi.getMe();
+        if (!isMounted) return;
+        if (meRes.success && meRes.data) {
+          setSessionToken(saved);
+          await loadBackendData();
+          if (isMounted) setIsAuthenticated(true);
+        } else {
+          guestApi.setToken(null);
+          await sessionStore.clear();
+        }
+      } catch {
+        guestApi.setToken(null);
+      } finally {
+        if (isMounted) setIsRestoringSession(false);
+      }
+    };
+    restore();
+    return () => {
+      isMounted = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Persist the session token whenever it changes (after the initial restore finishes)
+  useEffect(() => {
+    if (isRestoringSession) return;
+    if (sessionToken) {
+      sessionStore.save(sessionToken);
+    } else {
+      sessionStore.clear();
+    }
+  }, [sessionToken, isRestoringSession]);
+
+  /** Adds or replaces the signed-in guest's ID photo (needed before booking). */
+  const uploadIdDocument = async (input: {
+    idType: IdDocumentType;
+    idImageUri: string;
+    state?: string;
+    nationality?: string;
+  }): Promise<boolean> => {
+    const res = await guestApi.uploadIdDocument(input);
+    if (res.success && res.data) {
+      setAccount(res.data);
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Success);
+      showToast('ID Saved', 'You can now book rooms in the app.', 'success');
+      return true;
+    }
+    triggerNotificationHaptic(Haptics.NotificationFeedbackType.Error);
+    showToast('ID Not Saved', res.message || 'Please try a clearer photo.', 'alert');
+    return false;
+  };
+
+  const registerGuest = async (data: RegisterGuestInput): Promise<{ success: boolean; code?: string; message?: string }> => {
     triggerHaptic(Haptics.ImpactFeedbackStyle.Medium);
     showToast('Creating Account', 'Registering your SmartStay profile...', 'info');
     const res = await guestApi.registerGuest(data);
     if (res.success) {
       if (res.data?.session?.token) {
-        setIsAuthenticated(true);
         setSessionToken(res.data.session.token);
         await loadBackendData();
+        setIsAuthenticated(true);
+        if (isBiometricsSupported && !isBiometricsEnabled) {
+          setBiometricOffer({ email: data.email, password: data.password });
+        }
         triggerNotificationHaptic(Haptics.NotificationFeedbackType.Success);
-        showToast('Welcome to SmartStay', `Welcome ${data.firstName}! A welcome email has been sent to your inbox.`, 'success');
+        showToast('Welcome to SmartStay', `Welcome ${data.firstName}!`, 'success');
         return { success: true };
       }
       triggerNotificationHaptic(Haptics.NotificationFeedbackType.Success);
@@ -540,16 +719,19 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
     showToast('Authenticating', `Signing in ${email}...`, 'info');
     const res = await guestApi.loginWithPassword(email, password);
     if (res.success && res.data?.token) {
-      setIsAuthenticated(true);
       setSessionToken(res.data.token);
       setCurrentUserEmail(email);
       // If biometrics is already enabled, refresh stored credentials seamlessly
       biometricsService.isBiometricLoginEnabled().then((enabled: boolean) => {
         if (enabled) {
-          biometricsService.enableBiometricLogin({ email, password, token: res.data?.token }).catch(() => {});
+          biometricsService.enableBiometricLogin({ email, password, token: res.data?.token }).catch(() => { });
         }
       });
       await loadBackendData();
+      setIsAuthenticated(true);
+      if (isBiometricsSupported && !isBiometricsEnabled) {
+        setBiometricOffer({ email, password });
+      }
       triggerNotificationHaptic(Haptics.NotificationFeedbackType.Success);
       showToast('Welcome Back', 'Signed in successfully', 'success');
       return true;
@@ -565,9 +747,9 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
     showToast('Authenticating', `Signing in ${email}...`, 'info');
     const res = await guestApi.loginWithEmail(email, lastName);
     if (res.success && res.data?.token) {
-      setIsAuthenticated(true);
       setSessionToken(res.data.token);
       await loadBackendData();
+      setIsAuthenticated(true);
       triggerNotificationHaptic(Haptics.NotificationFeedbackType.Success);
       showToast('Welcome Back', 'Signed in successfully', 'success');
       return true;
@@ -608,7 +790,7 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
     }
   };
 
-    // 1c. POST /guest/login (Login with QR code token or scanned payload)
+  // 1c. POST /guest/login (Login with QR code token or scanned payload)
   const loginWithQr = async (qrData: string): Promise<boolean> => {
     triggerHaptic(Haptics.ImpactFeedbackStyle.Medium);
     let token = qrData.trim();
@@ -651,9 +833,9 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
     }
 
     if (res.success && res.data?.token) {
-      setIsAuthenticated(true);
       setSessionToken(res.data.token);
       await loadBackendData();
+      setIsAuthenticated(true);
       triggerNotificationHaptic(Haptics.NotificationFeedbackType.Success);
       showToast('Welcome to SmartStay', 'QR pass verified successfully', 'success');
       return true;
@@ -670,6 +852,8 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
     await guestApi.deleteSession();
     setIsAuthenticated(false);
     setSessionToken(null);
+    setBiometricOffer(null);
+    setAccount(null);
     setReservation(emptyReservation);
     setHasActiveRoom(false);
     setRequests([]);
@@ -758,10 +942,12 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
         nextState ? 'alert' : 'info'
       );
     } else {
+      setDndActive(!nextState);
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Error);
       showToast(
-        nextState ? 'DND Active (Local)' : 'DND Disabled',
-        nextState ? 'Privacy mode enabled.' : 'Privacy mode turned off.',
-        nextState ? 'alert' : 'info'
+        'Couldn’t Update Privacy Mode',
+        res.message || 'The hotel system didn’t respond. Please try again.',
+        'alert'
       );
     }
   };
@@ -773,17 +959,43 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
       showToast('Check-In Required', 'Please check into a room before requesting room services.', 'alert');
       return;
     }
-    triggerNotificationHaptic(Haptics.NotificationFeedbackType.Success);
     const desc = note ? `${serviceTitle} - ${note}` : serviceTitle;
 
     // Call live backend endpoint POST /guest/requests
     const res = await guestApi.createRequest('housekeeping', desc);
     if (res.success) {
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Success);
       showToast('Housekeeping Dispatched', `"${serviceTitle}" received by floor concierge.`, 'success');
       await loadBackendData();
     } else {
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Error);
       showToast('Request Failed', res.message || 'Unable to submit request.', 'alert');
     }
+  };
+
+  // Generic guest request (POST /guest/requests) — used for dining, check-out, etc.
+  const requestService = async (
+    category: 'housekeeping' | 'amenities' | 'maintenance' | 'food' | 'laundry' | 'other',
+    title: string,
+    note?: string,
+    successMessage?: string
+  ): Promise<boolean> => {
+    if (!hasActiveRoom) {
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Warning);
+      showToast('Check-In Required', 'Please check into a room before requesting room services.', 'alert');
+      return false;
+    }
+    const desc = note ? `${title} - ${note}` : title;
+    const res = await guestApi.createRequest(category, desc);
+    if (res.success) {
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Success);
+      showToast('Request Sent', successMessage || `"${title}" was sent to the hotel team.`, 'success');
+      await loadBackendData();
+      return true;
+    }
+    triggerNotificationHaptic(Haptics.NotificationFeedbackType.Error);
+    showToast('Request Not Sent', res.message || 'We couldn’t reach the hotel. Please try again.', 'alert');
+    return false;
   };
 
   // 8b. Dining Order (calls POST /guest/requests with category 'food')
@@ -818,7 +1030,7 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
       showToast('Thank You', 'Your feedback was directly submitted to General Management.', 'success');
       return true;
     }
-    showToast('Feedback Received', 'Thank you for your rating.', 'info');
+    showToast('Not Sent', res.message || 'We couldn’t reach Guest Services. Please try again.', 'alert');
     return false;
   };
 
@@ -835,7 +1047,7 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
       showToast('Issue Dispatched', 'Engineering & Chief Concierge notified immediately.', 'alert');
       return true;
     }
-    showToast('Issue Recorded', 'Concierge will follow up shortly.', 'info');
+    showToast('Issue Not Sent', res.message || 'We couldn’t reach the hotel. Please try again or call reception.', 'alert');
     return false;
   };
 
@@ -899,9 +1111,9 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
         const meRes = await guestApi.getMe();
         if (meRes.success && meRes.data) {
           setSessionToken(creds.token);
-          setIsAuthenticated(true);
           if (creds.email) setCurrentUserEmail(creds.email);
           await loadBackendData();
+          setIsAuthenticated(true);
           triggerNotificationHaptic(Haptics.NotificationFeedbackType.Success);
           showToast('Welcome Back', `Signed in with ${biometricTypeLabel}`, 'success');
           return true;
@@ -931,9 +1143,9 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
       const emailRes = await guestApi.loginWithEmail(creds.email);
       if (emailRes.success && emailRes.data?.token) {
         setSessionToken(emailRes.data.token);
-        setIsAuthenticated(true);
         setCurrentUserEmail(creds.email);
         await loadBackendData();
+        setIsAuthenticated(true);
         triggerNotificationHaptic(Haptics.NotificationFeedbackType.Success);
         showToast('Welcome Back', `Signed in with ${biometricTypeLabel}`, 'success');
         return true;
@@ -1022,10 +1234,12 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
         'success'
       );
     } else {
+      setCleaningRequested(!nextState);
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Error);
       showToast(
-        nextState ? 'Housekeeping Scheduled' : 'Housekeeping Cancelled',
-        nextState ? 'Floor attendant notified.' : 'Cleaning request cancelled.',
-        'info'
+        nextState ? 'Cleaning Not Requested' : 'Couldn’t Cancel Cleaning',
+        res.message || 'The hotel system didn’t respond. Please try again.',
+        'alert'
       );
     }
   };
@@ -1038,7 +1252,7 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
       setRequests((prev) =>
         prev.map((r) =>
           r.id === requestId
-            ? { ...r, status: 'completed' as any, detail: 'Cancelled by guest' }
+            ? { ...r, status: 'cancelled' as const, detail: 'Cancelled by guest' }
             : r
         )
       );
@@ -1051,142 +1265,241 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
     }
   };
 
-  // Direct Device Command Actuation (POST /guest/devices/:id/command)
+  const findRoomDevice = (
+    type: 'thermostat' | 'light' | 'curtain' | 'tv' | 'fridge' | 'other',
+    devicesList: any[] = roomDevices
+  ) => {
+    const isExactRelay = (d: any, prefix: string) =>
+      typeof d.externalId === 'string' && new RegExp(`^${prefix}-\\d+$`, 'i').test(d.externalId);
+
+    if (type === 'light') {
+      return (
+        devicesList.find((d: any) => d.type === 'light' && isExactRelay(d, 'light')) ||
+        devicesList.find((d: any) => d.type === 'light' && d.name === 'Suite Light') ||
+        devicesList.find((d: any) => d.type === 'light' && d.online !== false) ||
+        devicesList.find((d: any) => d.type === 'light')
+      );
+    }
+    if (type === 'thermostat') {
+      return (
+        devicesList.find((d: any) => d.type === 'thermostat' && isExactRelay(d, 'ac')) ||
+        devicesList.find((d: any) => d.type === 'thermostat' && d.name === 'Air Conditioner') ||
+        devicesList.find((d: any) => d.type === 'thermostat' && d.online !== false) ||
+        devicesList.find((d: any) => d.type === 'thermostat')
+      );
+    }
+    if (type === 'tv') {
+      return (
+        devicesList.find((d: any) => d.type === 'tv' && isExactRelay(d, 'tv')) ||
+        devicesList.find((d: any) => d.type === 'tv' && d.online !== false) ||
+        devicesList.find((d: any) => d.type === 'tv')
+      );
+    }
+    if (type === 'fridge' || type === 'other') {
+      return (
+        devicesList.find((d: any) => isExactRelay(d, 'fridge')) ||
+        devicesList.find(
+          (d: any) =>
+            d.type === 'other' ||
+            d.name?.toLowerCase().includes('fridge') ||
+            d.name?.toLowerCase().includes('minibar')
+        )
+      );
+    }
+    return devicesList.find(
+      (d: any) => d.type === type || d.type?.toLowerCase().includes(type)
+    );
+  };
+
+
+  const isDeviceOnline = (type: 'thermostat' | 'light' | 'tv' | 'fridge' | 'curtain') => {
+    const device = findRoomDevice(type);
+    return Boolean(device) && device.online !== false;
+  };
   // Direct Device Command Actuation (POST /guest/devices/:id/command)
   const sendDeviceCommand = async (
     type: 'thermostat' | 'light' | 'curtain' | 'tv' | 'fridge' | 'other',
     command: Record<string, any>
   ): Promise<boolean> => {
     triggerHaptic(Haptics.ImpactFeedbackStyle.Light);
-    const target = roomDevices.find(
-      (d: any) =>
-        d.type === type ||
-        d.type?.toLowerCase().includes(type) ||
-        (type === 'fridge' && (d.name?.toLowerCase().includes('fridge') || d.name?.toLowerCase().includes('bar') || d.type === 'other'))
-    );
-    const deviceId = target ? target.id : type === 'tv' ? 3 : type === 'fridge' ? 2 : 1;
-    const res = await guestApi.sendDeviceCommand(deviceId, command);
+    let target = findRoomDevice(type);
+    if (!target) {
+      const devRes = await guestApi.getRoomDevices();
+      if (devRes.success && devRes.data?.devices) {
+        setRoomDevices(devRes.data.devices);
+        target = findRoomDevice(type, devRes.data.devices);
+      }
+    }
+    if (!target) {
+      showToast('Device Unavailable', `No ${type} device found for your room.`, 'alert');
+      return false;
+    }
+
+    const res = await guestApi.sendDeviceCommand(target.id, command);
     if (res.success) {
-      showToast('Hardware Updated', `${type.toUpperCase()} command dispatched to suite.`, 'info');
+      if (res.data?.device) {
+        setRoomDevices((prev) =>
+          prev.map((d: any) => (d.id === res.data.device.id ? res.data.device : d))
+        );
+      }
       return true;
     }
+    triggerNotificationHaptic(Haptics.NotificationFeedbackType.Error);
+    showToast('Command Failed', res.message || `Unable to reach ${target.name || type}.`, 'alert');
     return false;
+  };
+
+  /**
+   * Show a device change immediately, send it to the room, and roll the screen
+   * back if the hardware rejects it (sendDeviceCommand already shows the error).
+   */
+  const applyDeviceChange = async <T,>(
+    setter: React.Dispatch<React.SetStateAction<T>>,
+    prev: T,
+    next: T,
+    type: 'thermostat' | 'light' | 'curtain' | 'tv' | 'fridge' | 'other',
+    command: Record<string, any>,
+    successToast?: [string, string]
+  ): Promise<boolean> => {
+    setter(next);
+    const ok = await sendDeviceCommand(type, command);
+    if (!ok) {
+      setter(prev);
+    } else if (successToast) {
+      showToast(successToast[0], successToast[1], 'info');
+    }
+    return ok;
   };
 
   // TV Controls
   const toggleTvPower = () => {
     triggerHaptic(Haptics.ImpactFeedbackStyle.Medium);
-    setTv((prev) => {
-      const nextPower = !prev.power;
-      sendDeviceCommand('tv', { power: nextPower });
-      showToast('Smart TV', nextPower ? 'Suite 65" 4K OLED Powered On' : 'TV Switched to Standby', 'info');
-      return { ...prev, power: nextPower };
-    });
+    const nextPower = !tv.power;
+    applyDeviceChange(setTv, tv, { ...tv, power: nextPower }, 'tv', { power: nextPower }, [
+      'Smart TV',
+      nextPower ? 'TV turned on' : 'TV switched to standby',
+    ]);
   };
 
   const adjustTvVolume = (delta: number) => {
     triggerHaptic(Haptics.ImpactFeedbackStyle.Light);
-    setTv((prev) => {
-      const nextVol = Math.max(0, Math.min(100, prev.volume + delta));
-      sendDeviceCommand('tv', { volume: nextVol, mute: false });
-      return { ...prev, volume: nextVol, muted: false };
-    });
+    const nextVol = Math.max(0, Math.min(100, tv.volume + delta));
+    applyDeviceChange(setTv, tv, { ...tv, volume: nextVol, muted: false }, 'tv', { volume: nextVol, mute: false });
   };
 
   const toggleTvMute = () => {
     triggerHaptic(Haptics.ImpactFeedbackStyle.Light);
-    setTv((prev) => {
-      const nextMute = !prev.muted;
-      sendDeviceCommand('tv', { mute: nextMute });
-      showToast('TV Audio', nextMute ? 'Muted' : `Volume ${prev.volume}`, 'info');
-      return { ...prev, muted: nextMute };
-    });
+    const nextMute = !tv.muted;
+    applyDeviceChange(setTv, tv, { ...tv, muted: nextMute }, 'tv', { mute: nextMute }, [
+      'TV Audio',
+      nextMute ? 'Muted' : `Volume ${tv.volume}`,
+    ]);
   };
 
   const setTvSource = (source: TvState['source'], appName?: string) => {
     triggerHaptic(Haptics.ImpactFeedbackStyle.Light);
-    setTv((prev) => {
-      sendDeviceCommand('tv', { input: source, app: appName });
-      const labels: Record<TvState['source'], string> = {
-        streaming: appName || 'Streaming Apps',
-        hdmi: 'HDMI 1 · Laptop Input',
-        ambient: 'Ambient Art Gallery',
-        cast: 'Mobile Screen Cast',
-      };
-      showToast('TV Input', labels[source] || source, 'info');
-      return { ...prev, source, appName, power: true };
-    });
+    const backendInput = source === 'hdmi' ? 'hdmi1' : 'tv';
+    const labels: Record<TvState['source'], string> = {
+      streaming: appName || 'Streaming Apps',
+      hdmi: 'HDMI 1 · Laptop Input',
+      ambient: 'Ambient Art Gallery',
+      cast: 'Mobile Screen Cast',
+    };
+    applyDeviceChange(
+      setTv,
+      tv,
+      { ...tv, source, appName, power: true },
+      'tv',
+      { power: true, input: backendInput },
+      ['TV Input', labels[source] || source]
+    );
   };
 
   // Refrigerator / Minibar Controls
   const toggleFridgePower = () => {
     triggerHaptic(Haptics.ImpactFeedbackStyle.Medium);
-    setFridge((prev) => {
-      const nextPower = !prev.power;
-      sendDeviceCommand('fridge', { power: nextPower });
-      showToast('Mini-Bar Cooler', nextPower ? 'Cooling System Active' : 'Eco Standby Mode', 'info');
-      return { ...prev, power: nextPower };
-    });
+    const nextPower = !fridge.power;
+    applyDeviceChange(setFridge, fridge, { ...fridge, power: nextPower }, 'fridge', { power: nextPower }, [
+      'Fridge',
+      nextPower ? 'Fridge on' : 'Fridge off',
+    ]);
   };
 
   const adjustFridgeTemp = (delta: number) => {
     triggerHaptic(Haptics.ImpactFeedbackStyle.Light);
-    setFridge((prev) => {
-      const nextTemp = Math.max(33, Math.min(48, prev.temp + delta));
-      sendDeviceCommand('fridge', { setpoint: nextTemp, unit: 'F' });
-      return { ...prev, temp: nextTemp };
-    });
+    const nextTemp = Math.max(33, Math.min(48, fridge.temp + delta));
+    applyDeviceChange(setFridge, fridge, { ...fridge, temp: nextTemp }, 'fridge', { setpoint: nextTemp, unit: 'F' });
   };
 
   const setFridgeMode = (mode: FridgeState['mode']) => {
     triggerHaptic(Haptics.ImpactFeedbackStyle.Light);
-    setFridge((prev) => {
-      sendDeviceCommand('fridge', { mode });
-      const modeNames: Record<FridgeState['mode'], string> = {
-        standard: 'Standard Refresh (38°F)',
-        boost: 'Quick Chill Boost (34°F)',
-        wine: 'Wine & Cellar Temp (45°F)',
-      };
-      showToast('Cooler Mode', modeNames[mode], 'info');
-      const tempTarget = mode === 'boost' ? 34 : mode === 'wine' ? 45 : 38;
-      return { ...prev, mode, temp: tempTarget };
-    });
+    const modeNames: Record<FridgeState['mode'], string> = {
+      standard: 'Standard (38°F)',
+      boost: 'Quick Chill (34°F)',
+      wine: 'Wine (45°F)',
+    };
+    const tempTarget = mode === 'boost' ? 34 : mode === 'wine' ? 45 : 38;
+    applyDeviceChange(setFridge, fridge, { ...fridge, mode, temp: tempTarget }, 'fridge', { mode }, [
+      'Cooler Mode',
+      modeNames[mode],
+    ]);
   };
 
   // Lighting Advanced Controls
   const toggleLightPower = () => {
     triggerHaptic(Haptics.ImpactFeedbackStyle.Medium);
-    setLight((prev) => {
-      const nextPower = !prev.power;
-      sendDeviceCommand('light', { power: nextPower, brightness: nextPower ? prev.brightness : 0 });
-      showToast('Lighting', nextPower ? 'Master Lights On' : 'All Lighting Off', 'info');
-      return { ...prev, power: nextPower };
-    });
+    const nextPower = !light.power;
+    const target = findRoomDevice('light');
+    const payload = target?.capabilities?.dimmable
+      ? { on: nextPower, brightness: nextPower ? light.brightness : 0 }
+      : { on: nextPower };
+    applyDeviceChange(setLight, light, { ...light, power: nextPower }, 'light', payload, [
+      'Lighting',
+      nextPower ? 'Lights on' : 'Lights off',
+    ]);
   };
 
   const setLightBrightness = (level: number) => {
     triggerHaptic(Haptics.ImpactFeedbackStyle.Light);
-    setLight((prev) => {
-      sendDeviceCommand('light', { brightness: level, power: true });
-      showToast('Dimmer Level', `${level}% Brightness`, 'info');
-      return { ...prev, brightness: level, power: true };
-    });
+    const target = findRoomDevice('light');
+    const payload = target?.capabilities?.dimmable
+      ? { brightness: level, on: level > 0 }
+      : { on: level > 0 };
+    applyDeviceChange(setLight, light, { ...light, brightness: level, power: level > 0 }, 'light', payload, [
+      'Dimmer Level',
+      `${level}% brightness`,
+    ]);
   };
 
-  const toggleLightZone = (zone: 'ceiling' | 'bedside' | 'bath') => {
+  const toggleLightZone = async (zone: 'ceiling' | 'bedside' | 'bath') => {
     triggerHaptic(Haptics.ImpactFeedbackStyle.Light);
-    setLight((prev) => {
-      const nextState = !prev.zones[zone];
-      const nextZones = { ...prev.zones, [zone]: nextState };
-      sendDeviceCommand('light', { zone, state: nextState });
-      const zoneNames: Record<string, string> = {
-        ceiling: 'Ceiling Ambient',
-        bedside: 'Bedside Reading',
-        bath: 'Bathroom Vanity',
-      };
-      showToast(zoneNames[zone] || zone, nextState ? 'Enabled' : 'Off', 'info');
-      return { ...prev, zones: nextZones };
-    });
+    const prev = light;
+    const nextState = !prev.zones[zone];
+    const next = { ...prev, zones: { ...prev.zones, [zone]: nextState } };
+    const zoneNames: Record<string, string> = {
+      ceiling: 'Ceiling Ambient',
+      bedside: 'Bedside Reading',
+      bath: 'Bathroom Vanity',
+    };
+    const zoneKeyword = zone === 'bath' ? 'bathroom' : zone;
+    const zoneDevice = roomDevices.find(
+      (d: any) => d.type === 'light' && d.name?.toLowerCase().includes(zoneKeyword)
+    );
+    const successToast: [string, string] = [zoneNames[zone] || zone, nextState ? 'On' : 'Off'];
+
+    if (!zoneDevice) {
+      await applyDeviceChange(setLight, prev, next, 'light', { on: nextState }, successToast);
+      return;
+    }
+    setLight(next);
+    const res = await guestApi.sendDeviceCommand(zoneDevice.id, { on: nextState }).catch(() => null);
+    if (res?.success) {
+      showToast(successToast[0], successToast[1], 'info');
+    } else {
+      setLight(prev);
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Error);
+      showToast('Command Failed', res?.message || `Unable to reach ${zoneDevice.name || 'the light'}.`, 'alert');
+    }
   };
 
   // Multipart feedback with photos (POST /guest/feedback)
@@ -1197,7 +1510,6 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
     photos?: string[],
     markAsIssue: boolean = false
   ): Promise<boolean> => {
-    triggerNotificationHaptic(Haptics.NotificationFeedbackType.Success);
     const formData = new FormData();
     formData.append('rating', String(rating));
     if (category) formData.append('category', category);
@@ -1206,14 +1518,7 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
 
     if (photos && photos.length > 0) {
       photos.forEach((photoUri, index) => {
-        const filename = photoUri.split('/').pop() || `photo_${index}.jpg`;
-        const match = /\.(\w+)$/.exec(filename);
-        const type = match ? `image/${match[1]}` : `image/jpeg`;
-        formData.append('photos', {
-          uri: photoUri,
-          name: filename,
-          type,
-        } as any);
+        formData.append('photos', imagePart(photoUri, `photo_${index}.jpg`) as any);
       });
     }
 
@@ -1238,7 +1543,12 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
         showToast('Feedback Submitted', 'Sent successfully to Guest Services.', 'success');
         return true;
       }
-      showToast('Feedback Recorded', 'Saved locally for Guest Services.', 'info');
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Error);
+      showToast(
+        'Not Sent',
+        fallbackRes.message || 'We couldn’t reach Guest Services. Your message is still in the form — please try again.',
+        'alert'
+      );
       return false;
     }
   };
@@ -1257,52 +1567,53 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
     }
   };
 
-  const adjustTargetTemp = (delta: number) => {
+  const toBackendFan = (fan: ClimateState['fanSpeed']) => (fan === 'med' ? 'medium' : fan);
+  const toBackendMode = (mode: ClimateState['mode']) => (mode === 'eco' ? 'auto' : mode);
+
+  const toggleAcPower = () => {
+    triggerHaptic(Haptics.ImpactFeedbackStyle.Medium);
+    const nextPower = !(climate.power ?? true);
+    applyDeviceChange(setClimate, climate, { ...climate, power: nextPower }, 'thermostat', { power: nextPower }, [
+      'Air Conditioning',
+      nextPower ? 'AC on' : 'AC on standby',
+    ]);
+  };
+
+  const adjustTargetTemp = async (delta: number) => {
     triggerHaptic(Haptics.ImpactFeedbackStyle.Light);
-    setClimate((prev) => {
-      const newTarget = Math.max(62, Math.min(84, prev.targetTemp + delta));
-      const newTargetC = Math.round(((newTarget - 32) * 5) / 9);
-
-      // Actuate hardware command & sync preference in background
-      guestApi
-        .sendDeviceCommand(
-          roomDevices.find((d: any) => d.type === 'thermostat')?.id || 1,
-          { setpoint: newTargetC, mode: prev.mode, fan: prev.fanSpeed }
-        )
-        .catch(() => {});
-      guestApi
-        .updatePreferences({ temperature: { setpoint: newTargetC, mode: prev.mode } }, true)
-        .catch(() => {});
-
-      return { ...prev, targetTemp: newTarget };
+    const newTarget = Math.max(62, Math.min(84, climate.targetTemp + delta));
+    const newTargetC = Math.round(((newTarget - 32) * 5) / 9);
+    const ok = await applyDeviceChange(setClimate, climate, { ...climate, targetTemp: newTarget }, 'thermostat', {
+      setpoint: newTargetC,
+      mode: toBackendMode(climate.mode),
+      fan: toBackendFan(climate.fanSpeed),
     });
+    if (ok) {
+      guestApi
+        .updatePreferences({ temperature: { setpoint: newTargetC, mode: toBackendMode(climate.mode) } }, true)
+        .catch(() => { });
+    }
   };
 
   const setClimateMode = (mode: ClimateState['mode']) => {
     triggerHaptic(Haptics.ImpactFeedbackStyle.Light);
-    setClimate((prev) => {
-      const tempC = Math.round(((prev.targetTemp - 32) * 5) / 9);
-      guestApi
-        .sendDeviceCommand(
-          roomDevices.find((d: any) => d.type === 'thermostat')?.id || 1,
-          { mode, setpoint: tempC, fan: prev.fanSpeed }
-        )
-        .catch(() => {});
-      return { ...prev, mode };
-    });
+    const tempC = Math.round(((climate.targetTemp - 32) * 5) / 9);
+    applyDeviceChange(
+      setClimate,
+      climate,
+      { ...climate, mode, ecoMode: mode === 'eco' ? true : climate.ecoMode },
+      'thermostat',
+      { mode: toBackendMode(mode), setpoint: tempC, fan: toBackendFan(climate.fanSpeed) }
+    );
   };
 
   const setFanSpeed = (fanSpeed: ClimateState['fanSpeed']) => {
     triggerHaptic(Haptics.ImpactFeedbackStyle.Light);
-    setClimate((prev) => {
-      const tempC = Math.round(((prev.targetTemp - 32) * 5) / 9);
-      guestApi
-        .sendDeviceCommand(
-          roomDevices.find((d: any) => d.type === 'thermostat')?.id || 1,
-          { fan: fanSpeed, mode: prev.mode, setpoint: tempC }
-        )
-        .catch(() => {});
-      return { ...prev, fanSpeed };
+    const tempC = Math.round(((climate.targetTemp - 32) * 5) / 9);
+    applyDeviceChange(setClimate, climate, { ...climate, fanSpeed }, 'thermostat', {
+      fan: toBackendFan(fanSpeed),
+      mode: toBackendMode(climate.mode),
+      setpoint: tempC,
     });
   };
 
@@ -1331,15 +1642,16 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
       night: 'Midnight Low Guide Pathway',
       all_off: 'Master All Lighting Off',
     };
-    showToast('Lighting Scene', sceneNames[scene], 'info');
 
     // Actuate light device command
-    guestApi
-      .sendDeviceCommand(
-        roomDevices.find((d: any) => d.type === 'light')?.id || 1,
-        { scene, power: scene !== 'all_off' }
-      )
-      .catch(() => {});
+    const prevScene = lightingScene;
+    const nextOn = scene !== 'all_off';
+    applyDeviceChange(setLight, light, { ...light, power: nextOn }, 'light', { on: nextOn }, [
+      'Lighting Scene',
+      sceneNames[scene],
+    ]).then((ok) => {
+      if (!ok) setLightingScene(prevScene);
+    });
   };
 
   const requestValet = async () => {
@@ -1429,11 +1741,13 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
         unlockCountdown,
         backendOnline,
         isAuthenticated,
+        isRestoringSession,
         sessionToken,
         apiBaseUrl,
         hasActiveRoom,
         cleaningRequested,
         roomDevices,
+        isDeviceOnline,
         hotelInfo,
         unlockDoor,
         lockDoor,
@@ -1446,6 +1760,7 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
         adjustTargetTemp,
         setClimateMode,
         setFanSpeed,
+        toggleAcPower,
         toggleEcoMode,
         setLightingScene: handleSetLighting,
         toggleLightPower,
@@ -1459,6 +1774,7 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
         adjustFridgeTemp,
         setFridgeMode,
         requestHousekeeping,
+        requestService,
         requestValet,
         cancelValet,
         addToCart,
@@ -1469,12 +1785,15 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
         showToast,
         dismissToast,
         simulateNfcTap,
+        loginWithSession,
         loginWithCode,
         loginWithReference,
         loginWithQr,
         logout,
         stayHistory,
         registerGuest,
+        account,
+        uploadIdDocument,
         loginWithPassword,
         loginWithEmail,
         forgotPassword,
@@ -1493,6 +1812,8 @@ export const GuestStayProvider: React.FC<{ children: ReactNode }> = ({ children 
         enableBiometrics,
         disableBiometrics,
         loginWithBiometrics,
+        biometricOffer,
+        dismissBiometricOffer,
       }}
     >
       {children}
@@ -1507,3 +1828,4 @@ export const useGuestStay = () => {
   }
   return context;
 };
+

@@ -14,9 +14,16 @@
       },
       "ios": {
         "simulator": false
+      },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://smart-stay-api.onrender.com"
       }
     },
-    "production": {}
+    "production": {
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://smart-stay-api.onrender.com"
+      }
+    }
   },
   "submit": {
     "production": {}

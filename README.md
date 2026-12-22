@@ -1,6 +1,6 @@
 # SmartStay Guest Experience Mobile App
 
-A quiet-luxury React Native mobile application built with **Expo SDK 57**, **React Native 0.86**, and **React 19**, compatible with both **Apple iOS** and **Google Android** devices. Designed for autonomous guest hospitality with digital room key management, live IoT in-room environmental controls, concierge service dispatches, dining orders, and stay folio management.
+A quiet-luxury React Native mobile application built with **Expo SDK 58**, **React Native 0.88**, and **React 19**, compatible with both **Apple iOS** and **Google Android** devices. Designed for autonomous guest hospitality with digital room key management, live IoT in-room environmental controls, hands-free voice assistant, biometric authentication, direct suite booking, concierge service dispatches, dining orders, and stay folio management.
 
 Connected to the live SmartStay backend API via a zero-mock, session-authenticated REST architecture.
 
@@ -32,9 +32,10 @@ Connected to the live SmartStay backend API via a zero-mock, session-authenticat
   - Direct PMS lookup via reservation confirmation number (e.g. `REF-1001`) and guest surname.
 - **Direct Room & Access Code Entry:**
   - 1-tap room number and assigned 6-digit access PIN sign-in.
-- **Guest Member Sign-In:**
-  - Registered account login with Email and secure Password.
+- **Guest Member Sign-In & Biometrics (`GuestLoginModal`, `biometricsService`):**
+  - Registered account login with Email and secure Password, or quick session switching via `GuestLoginModal` (Reference, Room Code, or Email).
   - Password visibility toggle (`eye` / `eye-off`).
+  - **Biometric Sign-In:** Face ID / Fingerprint authentication via `expo-local-authentication` with encrypted credential persistence in `expo-secure-store` (with `localStorage` fallback on web).
 - **Guest Profile Self-Registration:**
   - In-app profile creation (First Name, Last Name, Email, Phone, Password).
   - Client-side validation, password match verification, and instant welcome confirmation.
@@ -159,7 +160,28 @@ Connected to the live SmartStay backend API via a zero-mock, session-authenticat
 
 ---
 
-### 7. Universal Pull-to-Refresh & Tactile Feel
+### 7. AI Voice Assistant (`VoiceAssistantModal`)
+- **Hands-Free Voice & Text Commands:**
+  - Native microphone audio recording powered by `expo-audio` (`useAudioRecorder`) with permission handling and live listening indicator.
+  - Direct text input fallback with an auto-execute countdown timer.
+  - Spoken assistant responses via `expo-speech`.
+- **Categorized Quick Prompts:**
+  - **Suite Controls:** Turn off all lights, set AC to 21 degrees, turn on cinema mode, close the curtains, mute the TV.
+  - **Guest Services & Info:** Turn on do not disturb, bring extra towels, Wi-Fi password lookup, breakfast hours, pool and gym hours.
+- **Live Suite & Backend Execution:** Dispatches parsed commands to in-room IoT controls and backend guest endpoints, then refreshes stay state.
+
+---
+
+### 8. Direct Suite Booking (`BookStayModal`)
+- **4-Step Reservation Flow:**
+  1. Browse live suite catalog (`getRoomCatalog`) with room details and pricing.
+  2. Configure stay dates, duration (nights), and guest count (adults & children).
+  3. Enter guest contact details, special requests, and payment method (`credit_card`, `pay_at_hotel`, or `member_account`).
+  4. Receive instant booking confirmation with one-tap linking (`linkBooking` / `loginWithSession`) directly into the active app session.
+
+---
+
+### 9. Universal Pull-to-Refresh & Tactile Feel
 - **Pull-Down-to-Refresh (`RefreshControl`):**
   - Integrated across all primary screens:
     - `HomeScreen`: Refreshes room reservation, digital key connectivity, and active requests.
@@ -178,12 +200,14 @@ Connected to the live SmartStay backend API via a zero-mock, session-authenticat
 
 | Layer | Technology | Purpose |
 | :--- | :--- | :--- |
-| **Framework** | [Expo SDK 57](https://docs.expo.dev/) | Cross-platform mobile development framework |
-| **Runtime** | [React Native 0.86](https://reactnative.dev/) | Native mobile engine with New Architecture support |
+| **Framework** | [Expo SDK 58](https://docs.expo.dev/) | Cross-platform mobile development framework |
+| **Runtime** | [React Native 0.88](https://reactnative.dev/) | Native mobile engine with New Architecture support |
 | **Core UI** | [React 19](https://react.dev/) | State management, hooks, and component lifecycle |
 | **Language** | [TypeScript](https://www.typescriptlang.org/) | Strict end-to-end type safety |
 | **Navigation** | State-driven Tab Navigator | Seamless 4-tab bottom navigation with badge indicators |
 | **Camera & QR** | [`expo-camera`](https://docs.expo.dev/versions/latest/sdk/camera/) | Fast QR code scanner with hardware torch control |
+| **Voice & Audio** | [`expo-audio`](https://docs.expo.dev/versions/latest/sdk/audio/) & [`expo-speech`](https://docs.expo.dev/versions/latest/sdk/speech/) | Voice command recording and spoken TTS assistant responses |
+| **Biometrics & Storage** | [`expo-local-authentication`](https://docs.expo.dev/versions/latest/sdk/local-authentication/) & [`expo-secure-store`](https://docs.expo.dev/versions/latest/sdk/securestore/) | Face ID / Fingerprint sign-in and encrypted credential storage |
 | **Haptics** | [`expo-haptics`](https://docs.expo.dev/versions/latest/sdk/haptics/) | Native tactile vibration feedback for luxury feel |
 | **Clipboard** | [`expo-clipboard`](https://docs.expo.dev/versions/latest/sdk/clipboard/) | 1-tap Wi-Fi and access code copying |
 | **Media Picker** | [`expo-image-picker`](https://docs.expo.dev/versions/latest/sdk/imagepicker/) | Guest issue photo capture & gallery uploads |
@@ -206,6 +230,16 @@ cd guest-mobile
 
 # Install all SDK-compatible dependencies
 npm install
+```
+
+### Environment Configuration
+Configure the API endpoint in [`guest-mobile/.env`](file:///c:/xampp/htdocs/Nodepro/SmartStay/guest-mobile/.env) (see [`.env.example`](file:///c:/xampp/htdocs/Nodepro/SmartStay/guest-mobile/.env.example)):
+```env
+# Production / Cloud API
+EXPO_PUBLIC_API_URL=https://smart-stay-api.onrender.com
+
+# Or Local Development API (use 10.0.2.2 for Android emulator, or your LAN IP for physical devices)
+# EXPO_PUBLIC_API_URL=http://localhost:5000
 ```
 
 ---
@@ -273,6 +307,8 @@ npm run web
 
 ```
 guest-mobile/
+├── .env                        # Active Expo public environment variables (EXPO_PUBLIC_API_URL)
+├── .env.example                # Example environment configuration
 ├── App.tsx                     # Main application entry point & root state
 ├── app.json                    # Expo project configuration, permissions & plugins
 ├── package.json                # Project dependencies & scripts
@@ -280,14 +316,17 @@ guest-mobile/
 ├── eas.json                    # EAS cloud build profiles (preview, production)
 └── src/
     ├── components/             # Reusable UI elements & interactive modals
+    │   ├── BookStayModal.tsx         # 4-step suite catalog & reservation booking flow
     │   ├── ConciergeChatModal.tsx    # 24/7 direct messaging sheet
     │   ├── FeedbackIssueModal.tsx    # Rating & photo-attached issue reporter
+    │   ├── GuestLoginModal.tsx       # Reference, room code & email sign-in modal
     │   ├── HotelInfoModal.tsx        # Amenities directory & FAQ accordion
     │   ├── QrScannerModal.tsx        # Live camera QR scanner with reticle & torch
     │   ├── RequestDetailModal.tsx    # Service request timeline & cancellation
     │   ├── SmartStayBottomNav.tsx    # 4-tab bottom navigation bar
     │   ├── SmartStayHeader.tsx       # Suite status bar & header badge
-    │   └── ToastNotification.tsx     # Floating status banner
+    │   ├── ToastNotification.tsx     # Floating status banner
+    │   └── VoiceAssistantModal.tsx   # Hands-free voice & text suite assistant
     ├── context/
     │   └── GuestStayContext.tsx      # Central guest stay state & backend synchronization
     ├── screens/
@@ -297,10 +336,12 @@ guest-mobile/
     │   ├── ServicesScreen.tsx        # In-room dining, housekeeping & request tracker
     │   └── ProfileScreen.tsx         # Guest profile, Wi-Fi pass, stay history & checkout
     ├── services/
+    │   ├── biometricsService.ts      # Face ID / Fingerprint auth & SecureStore wrapper
     │   └── guestApi.ts               # Authenticated REST client for SmartStay API
     ├── theme/
     │   ├── colors.ts                 # Champagne gold, navy & limestone design tokens
     │   ├── shadows.ts                # Floating card elevation presets
+    │   ├── spacing.ts                # Layout spacing scale
     │   └── typography.ts             # Plus Jakarta Sans type scale
     └── types/
         └── index.ts                  # Shared data models & TypeScript interfaces

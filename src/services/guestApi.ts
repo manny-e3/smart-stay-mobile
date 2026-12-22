@@ -1,10 +1,11 @@
 import { Platform } from 'react-native';
+import { File as ExpoFile } from 'expo-file-system';
 import { PastStayItem } from '../types';
 
-// Live deployed API endpoint
-export const DEFAULT_API_BASE = 'https://dev.rekovryltd.com';
-
-// Local fallbacks if needed for offline LAN debugging
+// Default API endpoint - configured via .env (EXPO_PUBLIC_API_URL) with fallback
+export const DEFAULT_API_BASE =
+  process.env.EXPO_PUBLIC_API_URL?.replace(/\/+$/, '') || 'https://smart-stay-api.onrender.com';
+export const LOCAL_API_BASE = 'http://localhost:5000';
 export const DEFAULT_LAN_IP = '192.168.1.127';
 export const DEFAULT_PORT = '5000';
 
@@ -19,7 +20,11 @@ export interface GuestSessionResponse {
 
 export interface GuestMeResponse {
   hotel: {
+    id?: number;
     name: string;
+    logoUrl?: string | null;
+    primaryColor?: string;
+    accentColor?: string;
     receptionPhone?: string | null;
     acMinTemp?: number;
     acMaxTemp?: number;
@@ -99,17 +104,231 @@ export interface FeedbackPayload {
   markAsIssue?: boolean;
 }
 
+
+export interface SuiteCatalogItem {
+  id: number;
+  roomId?: number;
+  roomNumber?: string;
+  floor?: number | null;
+  name: string;
+  code: string;
+  roomType: string;
+  badge?: string;
+  tagline: string;
+  basePrice: number;
+  // After the hotel's discount (same as basePrice when there is none)
+  price?: number;
+  discountPercent?: number;
+  currency: string;
+  sizeM2: number;
+  maxOccupancy: number;
+  bedType: string;
+  view: string;
+  imageUrl: string;
+  images: string[];
+  features: string[];
+}
+
+export type IdDocumentType = 'national_id' | 'passport' | 'drivers_license' | 'voters_card' | 'other';
+
+export interface RegisterGuestInput {
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone?: string;
+  password: string;
+  state: string;
+  nationality: string;
+  idType: IdDocumentType;
+  idImageUri: string;
+}
+
+export interface DiningMenuItem {
+  id: number;
+  name: string;
+  description: string;
+  price: number;
+  taxRate: number;
+  categoryId: number | null;
+  categoryName: string;
+  section: 'food' | 'drinks';
+  imageUrl: string | null;
+  isAvailable: boolean;
+}
+
+export interface DiningMenu {
+  currency: string;
+  kitchen: { name: string; openingHours: string | null; isOpen: boolean };
+  categories: { id: number; name: string; section: 'food' | 'drinks' }[];
+  items: DiningMenuItem[];
+}
+
+export interface DiningOrder {
+  id: number;
+  orderNumber: string;
+  status: 'sent_to_kitchen' | 'preparing' | 'on_the_way' | 'served' | 'completed' | 'voided';
+  statusLabel: string;
+  deliveryTime: string | null;
+  notes: string;
+  subtotal: number;
+  tax: number;
+  total: number;
+  currency: string;
+  chargedToRoom: boolean;
+  canCancel: boolean;
+  createdAt: string;
+  items: { id: number; name: string; quantity: number; unitPrice: number; total: number; note: string }[];
+}
+
+export interface StoreItem {
+  id: number;
+  name: string;
+  unit: string;
+  category: string | null;
+  maxQty: number;
+}
+
+export interface GuestAccount {
+  id: number;
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone?: string | null;
+  state: string | null;
+  nationality: string | null;
+  idOnFile: boolean;
+  idDocumentType: IdDocumentType | null;
+}
+
+/**
+ * A local image (camera / library) as a multipart file part.
+ *
+ * Expo's fetch (the app's global fetch since SDK 52) can't send React Native's old
+ * `{ uri, name, type }` parts ("Unsupported FormDataPart implementation"). It needs a part that
+ * can hand over its bytes, so this reads the file through expo-file-system when the request is sent.
+ */
+export const imagePart = (uri: string, fallbackName = 'photo.jpg') => {
+  const name = uri.split('/').pop()?.split('?')[0] || fallbackName;
+  const ext = (/\.(\w+)$/.exec(name)?.[1] || 'jpg').toLowerCase();
+  const type = ext === 'png' ? 'image/png' : ext === 'heic' || ext === 'heif' ? 'image/heic' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+  return { name, type, bytes: () => new ExpoFile(uri).bytes() };
+};
+
+export interface PaymentProviderOption {
+  id: 'paystack' | 'flutterwave';
+  label: string;
+  description: string;
+}
+
+export interface HotelSummary {
+  id: number;
+  name: string;
+  slug: string;
+  code: string;
+}
+
+export interface SuiteCatalogResponse {
+  catalog: SuiteCatalogItem[];
+  availableRoomsCount: number;
+  currency: string;
+  taxesPercent: number;
+  checkInTime: string;
+  checkOutTime: string;
+  paymentOptions?: { providers: PaymentProviderOption[]; payAtHotel: boolean };
+}
+
+export interface BookingPayload {
+  hotelId?: number;
+  roomId?: number;
+  roomType: string;
+  arrival: string;
+  departure: string;
+  adults: number;
+  children?: number;
+  // Name and email come from the signed-in account
+  guest?: {
+    phone?: string;
+    notes?: string;
+  };
+  specialRequests?: string;
+  paymentMethod?: 'paystack' | 'flutterwave' | 'pay_at_hotel';
+  returnUrl?: string;
+}
+
+export interface PaymentCheckout {
+  paymentRequired: true;
+  provider: 'paystack' | 'flutterwave';
+  reference: string;
+  authorizationUrl: string;
+  accessCode: string;
+  amount: number;
+  currency: string;
+}
+
+export interface PaymentVerification {
+  status: 'paid' | 'pending' | 'failed' | 'refunded';
+  message?: string;
+  booking?: BookingConfirmation;
+}
+
+export interface BookingConfirmation {
+  stayId: number;
+  reference: string;
+  accessCode: string;
+  qrToken: string;
+  qrUrl: string;
+  roomNumber?: string;
+  floor?: number;
+  roomId?: number;
+  suiteName: string;
+  roomType: string;
+  arrival: string;
+  departure: string;
+  nights: number;
+  ratePerNight: number;
+  originalRate?: number;
+  discountPercent?: number;
+  discountAmount?: number;
+  subtotal: number;
+  taxes: number;
+  totalAmount: number;
+  currency: string;
+  paymentMethod: string;
+  cardLast4?: string | null;
+  paymentStatus?: 'paid' | 'unpaid';
+  paymentReference?: string | null;
+  status: string;
+  accessGranted?: boolean;
+  token?: string;
+  expiresAt?: string;
+  digitalKeyCount?: number;
+  guest: {
+    firstName: string;
+    lastName: string;
+    email: string;
+    phone?: string;
+  };
+}
+
+export interface VoiceCommandResponse {
+  action: string;
+  speechReply: string;
+  originalPrompt?: string;
+  transcript?: string;
+  executedDetails?: any;
+}
+
 export interface IssuePayload {
   category: string;
   description: string;
 }
 
 class GuestApiService {
-  private baseUrl: string = getDefaultApiBase();
+  private baseUrl: string = getDefaultApiBase().replace(/\/+$/, '');
   private token: string | null = null;
 
   setBaseUrl(url: string) {
-    this.baseUrl = url.replace(/\/+$/, '');
+    this.baseUrl = url.trim().replace(/\/+$/, '');
   }
 
   getBaseUrl(): string {
@@ -202,24 +421,42 @@ class GuestApiService {
   }
 
   // 1d. POST /guest/register (Register guest account with password)
-  async registerGuest(data: {
-    firstName: string;
-    lastName: string;
-    email: string;
-    phone?: string;
-    password: string;
-  }): Promise<{ success: boolean; data?: any; message?: string; code?: string }> {
-    const res = await this.request<any>(
-      '/guest/register',
-      {
-        method: 'POST',
-        body: JSON.stringify(data),
-      }
-    );
+  // POST /guest/register — multipart with the onboarding ID photo
+  async registerGuest(data: RegisterGuestInput): Promise<{ success: boolean; data?: any; message?: string; code?: string }> {
+    const form = new FormData();
+    form.append('firstName', data.firstName);
+    form.append('lastName', data.lastName);
+    form.append('email', data.email);
+    if (data.phone) form.append('phone', data.phone);
+    form.append('password', data.password);
+    form.append('state', data.state);
+    form.append('nationality', data.nationality);
+    form.append('idType', data.idType);
+    form.append('idDocument', imagePart(data.idImageUri) as any);
+    const res = await this.request<any>('/guest/register', { method: 'POST', body: form });
     if (res.success && res.data?.session?.token) {
       this.setToken(res.data.session.token);
     }
     return res;
+  }
+
+  // GET /guest/account — profile, incl. whether an ID is on file
+  async getAccount(): Promise<{ success: boolean; data?: GuestAccount; message?: string }> {
+    return this.request('/guest/account', { method: 'GET' });
+  }
+
+  // POST /guest/account/id-document — add or replace the ID photo
+  async uploadIdDocument(input: { idType: IdDocumentType; idImageUri: string; state?: string; nationality?: string }): Promise<{
+    success: boolean;
+    data?: GuestAccount;
+    message?: string;
+  }> {
+    const form = new FormData();
+    form.append('idType', input.idType);
+    if (input.state) form.append('state', input.state);
+    if (input.nationality) form.append('nationality', input.nationality);
+    form.append('idDocument', imagePart(input.idImageUri) as any);
+    return this.request('/guest/account/id-document', { method: 'POST', body: form });
   }
 
   // 1e. POST /guest/login (Login with email & password)
@@ -400,6 +637,48 @@ class GuestApiService {
   }
 
   // 7. GET /guest/requests (List service requests submitted by the guest)
+  // GET /guest/store-items — store items the hotel lets guests request
+  async getStoreItems(): Promise<{ success: boolean; data?: StoreItem[]; message?: string }> {
+    return this.request('/guest/store-items', { method: 'GET' });
+  }
+
+  // Room service: the hotel's food & drinks menu. Orders go on the room bill and to the kitchen.
+  async getDiningMenu(): Promise<{ success: boolean; data?: DiningMenu; message?: string }> {
+    return this.request<DiningMenu>('/guest/dining/menu', { method: 'GET' });
+  }
+
+  async getDiningOrders(): Promise<{ success: boolean; data?: DiningOrder[]; message?: string }> {
+    return this.request<DiningOrder[]>('/guest/dining/orders', { method: 'GET' });
+  }
+
+  async placeDiningOrder(body: {
+    items: { menuItemId: number; quantity: number; note?: string }[];
+    notes?: string;
+    deliveryTime?: string;
+  }): Promise<{ success: boolean; data?: DiningOrder; message?: string }> {
+    return this.request<DiningOrder>('/guest/dining/orders', { method: 'POST', body: JSON.stringify(body) });
+  }
+
+  async cancelDiningOrder(id: number): Promise<{ success: boolean; data?: DiningOrder; message?: string }> {
+    return this.request<DiningOrder>(`/guest/dining/orders/${id}/cancel`, { method: 'POST' });
+  }
+
+  /** Photos uploaded in the admin are stored as /uploads/... on the API server. */
+  resolveMediaUrl(url?: string | null): string | null {
+    if (!url) return null;
+    if (/^https?:\/\//i.test(url)) return url;
+    return `${this.baseUrl}${url.startsWith('/') ? url : `/${url}`}`;
+  }
+
+  // POST /guest/item-requests
+  async requestStoreItems(items: { itemId: number; quantity: number }[], note?: string): Promise<{
+    success: boolean;
+    data?: any;
+    message?: string;
+  }> {
+    return this.request('/guest/item-requests', { method: 'POST', body: JSON.stringify({ items, note: note || undefined }) });
+  }
+
   async getRequests(): Promise<{ success: boolean; data?: GuestRequestItem[]; message?: string }> {
     return this.request<GuestRequestItem[]>('/guest/requests', {
       method: 'GET',
@@ -570,6 +849,154 @@ class GuestApiService {
     });
   }
 
+  // AI Concierge Chat: POST /guest/ai/guest-chat
+  async sendAiConciergeChat(
+    message: string,
+    roomId?: string,
+    guestName?: string
+  ): Promise<{
+    success: boolean;
+    data?: { reply: string; actionTaken?: string };
+    message?: string;
+  }> {
+    return this.request('/guest/ai/guest-chat', {
+      method: 'POST',
+      body: JSON.stringify({ message, roomId, guestName }),
+    });
+  }
+
+
+  // Public Hotels Directory
+  async getHotels(q?: string): Promise<{
+    success: boolean;
+    data?: HotelSummary[];
+    message?: string;
+  }> {
+    const query = q ? `?q=${encodeURIComponent(q)}` : '';
+    return this.request(`/guest/hotels${query}`, { method: 'GET' });
+  }
+
+  // Suite Catalog (Item 7: In-App Booking Engine) - returns ALL available rooms for the hotel & dates
+  async getRoomCatalog(hotelId?: number, arrival?: string, departure?: string): Promise<{
+    success: boolean;
+    data?: SuiteCatalogResponse;
+    message?: string;
+  }> {
+    const params = new URLSearchParams();
+    if (hotelId) params.set('hotelId', String(hotelId));
+    if (arrival) params.set('arrival', arrival);
+    if (departure) params.set('departure', departure);
+    const qs = params.toString();
+    return this.request(`/guest/rooms/catalog${qs ? `?${qs}` : ''}`, { method: 'GET' });
+  }
+
+  // Create Stay Booking (Item 7: In-App Booking Engine)
+  // pay_at_hotel → BookingConfirmation; paystack → PaymentCheckout (booking is created after payment)
+  async createBooking(payload: BookingPayload): Promise<{
+    success: boolean;
+    data?: BookingConfirmation & Partial<PaymentCheckout>;
+    message?: string;
+  }> {
+    return this.request('/guest/bookings', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  // Confirms a Paystack payment; creates the booking on the first successful call
+  async verifyPayment(reference: string): Promise<{
+    success: boolean;
+    data?: PaymentVerification;
+    message?: string;
+  }> {
+    return this.request('/guest/payments/verify', {
+      method: 'POST',
+      body: JSON.stringify({ reference }),
+    });
+  }
+
+  // My Member Bookings (Item 7: Reservation History)
+  async getMyBookings(): Promise<{
+    success: boolean;
+    data?: any[];
+    message?: string;
+  }> {
+    return this.request('/guest/bookings/my', { method: 'GET' });
+  }
+
+  // Google Assistant / Voice Command (Item 6: Voice Control)
+  async sendVoiceCommand(speechText: string): Promise<{
+    success: boolean;
+    data?: VoiceCommandResponse;
+    message?: string;
+  }> {
+    return this.request('/guest/assistant/command', {
+      method: 'POST',
+      body: JSON.stringify({ speechText }),
+    });
+  }
+
+  // Upload recorded voice clip for server transcription + command execution
+  async sendVoiceAudio(
+    uri: string,
+    mimeType: string = 'audio/mp4'
+  ): Promise<{
+    success: boolean;
+    data?: VoiceCommandResponse;
+    message?: string;
+    code?: string;
+  }> {
+    const ext = uri.split('.').pop()?.toLowerCase().split('?')[0];
+    const inferredMime =
+      ext === 'm4a' || ext === 'mp4'
+        ? 'audio/mp4'
+        : ext === 'aac'
+        ? 'audio/aac'
+        : ext === 'wav'
+        ? 'audio/wav'
+        : ext === 'webm'
+        ? 'audio/webm'
+        : ext === 'mp3'
+        ? 'audio/mpeg'
+        : ext === '3gp'
+        ? 'audio/3gpp'
+        : mimeType;
+
+    let audioBase64 = '';
+    if (Platform.OS === 'web') {
+      const fileRes = await fetch(uri);
+      const blob = await fileRes.blob();
+      audioBase64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const result = typeof reader.result === 'string' ? reader.result : '';
+          resolve(result.split(',')[1] || '');
+        };
+        reader.onerror = () => reject(new Error('Failed to read recorded audio'));
+        reader.readAsDataURL(blob);
+      });
+    } else {
+      const normalizedUri = uri.startsWith('file://') || uri.startsWith('content://') ? uri : `file://${uri}`;
+      audioBase64 = await new ExpoFile(normalizedUri).base64();
+    }
+
+    if (!audioBase64 || audioBase64.length < 100) {
+      return {
+        success: false,
+        code: 'EMPTY_AUDIO',
+        message: 'Recording was empty or too short. Please speak clearly and try again.',
+      };
+    }
+
+    return this.request('/guest/assistant/audio', {
+      method: 'POST',
+      body: JSON.stringify({
+        audioBase64,
+        mimeType: inferredMime,
+      }),
+    });
+  }
+
   // Health check to verify connection to backend
   async checkHealth(): Promise<{ online: boolean; latencyMs?: number }> {
     const start = Date.now();
@@ -584,3 +1011,4 @@ class GuestApiService {
 }
 
 export const guestApi = new GuestApiService();
+

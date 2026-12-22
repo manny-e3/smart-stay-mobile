@@ -69,7 +69,7 @@ export const FeedbackIssueModal: React.FC<FeedbackIssueModalProps> = ({
     if (isIssue && !textDesc.trim()) return;
 
     setSubmitting(true);
-    await submitFeedbackWithPhotos(
+    const ok = await submitFeedbackWithPhotos(
       isIssue ? 1 : rating,
       cat,
       textDesc,
@@ -77,6 +77,7 @@ export const FeedbackIssueModal: React.FC<FeedbackIssueModalProps> = ({
       isIssue
     );
     setSubmitting(false);
+    if (!ok) return; // keep the guest's text and photos so they can retry
     setComment('');
     setIssueDesc('');
     setPhotos([]);

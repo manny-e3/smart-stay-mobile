@@ -18,7 +18,25 @@
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO"
+      ],
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "data": [
+            {
+              "scheme": "smartstay"
+            }
+          ],
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ]
+        }
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -29,11 +47,33 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Allow SmartStay to scan your check-in QR code.",
+          "cameraPermission": "Allow SmartStay to scan your check-in QR code and take a photo of your ID.",
           "barcodeScannerEnabled": true
         }
       ],
-      "expo-secure-store"
-    ]
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Allow SmartStay to take a photo of your ID card for check-in.",
+          "photosPermission": "Allow SmartStay to choose a photo of your ID card for check-in."
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow SmartStay to listen to your voice commands for room controls.",
+          "recordAudioAndroid": true
+        }
+      ],
+      "expo-secure-store",
+      "expo-web-browser"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "f18d5947-5af5-40c0-8c07-068ec130031f"
+      }
+    },
+    "owner": "manny_e3",
+    "scheme": "smartstay"
   }
 }

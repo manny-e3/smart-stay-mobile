@@ -5,6 +5,7 @@ export type ClimateMode = 'cool' | 'heat' | 'eco' | 'fan';
 export type FanSpeed = 'auto' | 'low' | 'med' | 'high';
 
 export interface ClimateState {
+  power?: boolean;
   currentTemp: number;
   targetTemp: number;
   mode: ClimateMode;
@@ -20,7 +21,7 @@ export interface ServiceRequest {
   type: 'housekeeping' | 'dining' | 'valet' | 'concierge';
   title: string;
   detail: string;
-  status: 'pending' | 'in_progress' | 'completed';
+  status: 'pending' | 'in_progress' | 'completed' | 'cancelled';
   timeRequested: string;
   eta?: string;
 }

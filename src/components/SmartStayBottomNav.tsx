@@ -1,6 +1,7 @@
 import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Platform } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors } from '../theme/colors';
 import { typography } from '../theme/typography';
 
@@ -49,8 +50,10 @@ export const SmartStayBottomNav: React.FC<SmartStayBottomNavProps> = ({
     },
   ];
 
+  const insets = useSafeAreaInsets();
+
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, { paddingBottom: Math.max(insets.bottom, 10) }]}>
       {tabs.map((t) => {
         const isActive = activeTab === t.id;
         return (
@@ -59,12 +62,15 @@ export const SmartStayBottomNav: React.FC<SmartStayBottomNavProps> = ({
             style={styles.tabButton}
             onPress={() => onTabChange(t.id)}
             activeOpacity={0.7}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: isActive }}
+            accessibilityLabel={t.label}
           >
             <View style={styles.iconBox}>
               <Ionicons
                 name={isActive ? t.iconActive : t.icon}
                 size={22}
-                color={isActive ? colors.primaryNavy : '#94A3B8'}
+                color={isActive ? colors.primaryNavy : '#64748B'}
               />
               {t.id === 'services' && serviceBadgeCount > 0 && (
                 <View style={styles.badge}>
@@ -76,7 +82,7 @@ export const SmartStayBottomNav: React.FC<SmartStayBottomNavProps> = ({
               style={[
                 typography.labelMd,
                 styles.label,
-                { color: isActive ? colors.primaryNavy : '#94A3B8' },
+                { color: isActive ? colors.primaryNavy : '#64748B' },
                 isActive && styles.labelActive,
               ]}
             >
@@ -94,9 +100,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     backgroundColor: '#FFFFFF',
     borderTopWidth: 1,
-    borderTopColor: '#E2E8F0',
+    borderTopColor: '#E8EBF0',
     paddingTop: 8,
-    paddingBottom: Platform.OS === 'ios' ? 24 : 10,
     justifyContent: 'space-around',
     alignItems: 'center',
   },
@@ -117,7 +122,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: -2,
     right: -6,
-    backgroundColor: '#EAB308',
+    backgroundColor: '#FED255',
     width: 16,
     height: 16,
     borderRadius: 8,
@@ -125,7 +130,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   badgeText: {
-    color: '#FFFFFF',
+    color: '#0B1F3A',
     fontSize: 9,
     fontWeight: '700',
   },
